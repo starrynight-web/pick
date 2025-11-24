@@ -2,7 +2,10 @@ from django.db import models
 from django.conf import settings
 from django.utils import timezone
 
-
+import uuid
+from django.db import models
+from django.conf import settings
+from django.utils import timezone
 class Workspace(models.Model):
     name = models.CharField(max_length=255)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='workspaces_created')
@@ -13,6 +16,39 @@ class Workspace(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+class Invitation(models.Model):
+    ROLE_CHOICES = [
+        ('admin', 'Admin'),
+        ('member', 'Member'),
+    ]
+    
+    STATUS_CHOICES = [
+        ('pending', 'Pending'),
+        ('accepted', 'Accepted'),
+        ('rejected', 'Rejected'),
+        ('expired', 'Expired'),
+    ]
+    
+    token = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
+    workspace = models.ForeignKey('Workspace', on_delete=models.CASCADE, related_name='invitations')
+    invited_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='sent_invitations')
+    invited_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='received_invitations', null=True, blank=True)
+    email = models.EmailField(null=True, blank=True)
+    role = models.CharField(max_length=20, choices=ROLE_CHOICES, default='member')
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    
+    class Meta:
+        ordering = ['-created_at']
+    
+    def __str__(self):
+        if self.invited_user:
+            return f"Invitation to {self.invited_user.username} for {self.workspace.name}"
+        return f"Invitation to {self.email} for {self.workspace.name}"
+    
+    def is_expired(self):
+        return timezone.now() > self.expires_at
 
 
 class Membership(models.Model):

@@ -12,4 +12,7 @@ urlpatterns = [
     path('<int:workspace_id>/groups/<int:group_id>/', views.group_detail, name='group-detail'),
     path('<int:workspace_id>/groups/<int:group_id>/remove-member/<int:membership_id>/', views.remove_group_member, name='remove-group-member'),
     path('<int:workspace_id>/groups/<int:group_id>/delete/', views.delete_group, name='delete-group'),
+    # team/urls.py - Add these urls
+path('invitation/accept/<uuid:token>/', views.accept_invitation, name='accept_invitation'),
+path('invitation/reject/<uuid:token>/', views.reject_invitation, name='reject_invitation'),
 ]

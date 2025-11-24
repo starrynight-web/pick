@@ -4,6 +4,11 @@ from django.contrib import messages
 from django.core.mail import send_mail
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.utils import timezone
+from django.urls import reverse
+from django.utils.html import strip_tags
+from django.template.loader import render_to_string
+from workspace.models import Invitation
 
 from workspace.models import (
     Workspace, Membership, ActivityLog,
@@ -37,56 +42,104 @@ def team_management(request, workspace_id):
     return render(request, 'team/team.html', context)
 
 
+# team/views.py - Replace the invite_member function with this improved version
 @login_required
 @workspace_admin_required
 def invite_member(request, workspace_id):
-    
     workspace = get_object_or_404(Workspace, id=workspace_id)
+    user_membership = Membership.objects.get(user=request.user, workspace=workspace)
     
     if request.method == 'POST':
         form = InviteForm(request.POST)
         if form.is_valid():
             email = form.cleaned_data['email']
             role = form.cleaned_data['role']
-       
+            
             try:
-                user = User.objects.get(email=email)
+                # Check if user exists
+                invited_user = User.objects.get(email=email)
                 
                 # Check if user is already a member
-                if Membership.objects.filter(user=user, workspace=workspace).exists():
+                if Membership.objects.filter(user=invited_user, workspace=workspace).exists():
                     messages.warning(request, f"{email} is already a member of this workspace")
                 else:
-                    # Add user to workspace
-                    Membership.objects.create(
-                        user=user,
+                    # Create invitation for existing user
+                    from workspace.models import Invitation
+                    invitation, created = Invitation.objects.get_or_create(
                         workspace=workspace,
-                        role=role
+                        invited_user=invited_user,
+                        defaults={
+                            'invited_by': request.user,
+                            'role': role,
+                            'status': 'pending',
+                            'expires_at': timezone.now() + timezone.timedelta(days=7)
+                        }
+                    )
+                    
+                    if not created:
+                        # Update existing invitation
+                        invitation.invited_by = request.user
+                        invitation.role = role
+                        invitation.status = 'pending'
+                        invitation.expires_at = timezone.now() + timezone.timedelta(days=7)
+                        invitation.save()
+                    
+                    # Send professional invitation email
+                    subject = f"Invitation to join {workspace.name} on PickTask"
+                    html_message = render_to_string('emails/invitation_existing_user.html', {
+                        'workspace': workspace,
+                        'inviter': request.user,
+                        'recipient_username': invited_user.username,
+                        'role_display': dict(Invitation.ROLE_CHOICES)[role],
+                        'accept_url': request.build_absolute_uri(reverse('team:accept_invitation', kwargs={'token': invitation.token})),
+                        'reject_url': request.build_absolute_uri(reverse('team:reject_invitation', kwargs={'token': invitation.token}))
+                    })
+                    plain_message = strip_tags(html_message)
+                    
+                    send_mail(
+                        subject,
+                        plain_message,
+                        settings.DEFAULT_FROM_EMAIL,
+                        [email],
+                        html_message=html_message,
+                        fail_silently=False,
                     )
                     
                     ActivityLog.objects.create(
                         workspace=workspace,
                         user=request.user,
-                        action=f"invited {user.username} as {role}"
+                        action=f"sent invitation to {invited_user.username} as {role}"
                     )
-                    
-                    messages.success(request, f"Successfully added {user.username} to the workspace")
+                    messages.success(request, f"Invitation sent to {invited_user.username}!")
                     
             except User.DoesNotExist:
-              
-                invitation_link = f"{settings.SITE_URL}/workspace/{workspace.id}/"
-               
-                send_mail(
-                    f"Invitation to join {workspace.name} on PickTask",
-                    f"You've been invited to join {workspace.name} on PickTask. "
-                    f"Sign up at {settings.SITE_URL}/auth/register/ and then visit {invitation_link}",
-                    settings.DEFAULT_FROM_EMAIL,
-                    [email],
-                    fail_silently=False,
+                # Create invitation for new user
+                from workspace.models import Invitation
+                invitation = Invitation.objects.create(
+                    workspace=workspace,
+                    invited_by=request.user,
+                    email=email,
+                    role=role,
+                    status='pending',
+                    expires_at=timezone.now() + timezone.timedelta(days=7)
                 )
                 
-                messages.success(
-                    request, 
-                    f"Invitation sent to {email}. They'll need to register first."
+                # Send professional invitation email to new user
+                subject = f"Join {workspace.name} on PickTask"
+                html_message = render_to_string('emails/invitation_new_user.html', {
+                    'workspace': workspace,
+                    'inviter': request.user,
+                    'registration_url': request.build_absolute_uri(reverse('authentication:register'))
+                })
+                plain_message = strip_tags(html_message)
+                
+                send_mail(
+                    subject,
+                    plain_message,
+                    settings.DEFAULT_FROM_EMAIL,
+                    [email],
+                    html_message=html_message,
+                    fail_silently=False,
                 )
                 
                 ActivityLog.objects.create(
@@ -94,17 +147,81 @@ def invite_member(request, workspace_id):
                     user=request.user,
                     action=f"sent invitation to {email} as {role}"
                 )
-            
+                messages.success(request, f"Invitation sent to {email}. They'll need to register first.")
+                
             return redirect('team:team', workspace_id=workspace_id)
     else:
         form = InviteForm()
     
     context = {
         'workspace': workspace,
+        'user_membership': user_membership,
         'form': form,
     }
     return render(request, 'team/invite.html', context)
+# team/views.py - Add these views
+@login_required
+def accept_invitation(request, token):
+    try:
+        invitation = Invitation.objects.get(token=token, status='pending')
+        if invitation.is_expired():
+            invitation.status = 'expired'
+            invitation.save()
+            messages.error(request, "This invitation has expired.")
+            return redirect('workspace:home')
+        
+        # Add user to workspace
+        Membership.objects.create(
+            user=request.user,
+            workspace=invitation.workspace,
+            role=invitation.role
+        )
+        
+        # Update invitation status
+        invitation.status = 'accepted'
+        invitation.save()
+        
+        # Create activity log
+        ActivityLog.objects.create(
+            workspace=invitation.workspace,
+            user=invitation.invited_by,
+            action=f"{request.user.username} accepted invitation to join as {invitation.role}"
+        )
+        
+        messages.success(request, f"You've successfully joined {invitation.workspace.name}!")
+        return redirect('workspace:workspace-detail', workspace_id=invitation.workspace.id)
+        
+    except Invitation.DoesNotExist:
+        messages.error(request, "Invalid invitation link.")
+        return redirect('workspace:home')
 
+@login_required
+def reject_invitation(request, token):
+    try:
+        invitation = Invitation.objects.get(token=token, status='pending')
+        if invitation.is_expired():
+            invitation.status = 'expired'
+            invitation.save()
+            messages.info(request, "This invitation has already expired.")
+            return redirect('workspace:home')
+        
+        # Update invitation status
+        invitation.status = 'rejected'
+        invitation.save()
+        
+        # Create activity log
+        ActivityLog.objects.create(
+            workspace=invitation.workspace,
+            user=invitation.invited_by,
+            action=f"{invitation.invited_user.username if invitation.invited_user else invitation.email} declined invitation"
+        )
+        
+        messages.info(request, f"You've declined the invitation to join {invitation.workspace.name}.")
+        return redirect('workspace:home')
+        
+    except Invitation.DoesNotExist:
+        messages.error(request, "Invalid invitation link.")
+        return redirect('workspace:home')
 
 @login_required
 @workspace_admin_required
