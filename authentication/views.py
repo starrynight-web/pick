@@ -8,7 +8,6 @@ from django.utils.html import strip_tags
 from django.conf import settings
 from django.utils import timezone
 import uuid
-
 from .forms import UserRegisterForm, UserLoginForm, CustomPasswordResetForm, CustomSetPasswordForm
 from .models import EmailVerification, PasswordResetToken
 from .utils import send_verification_email, send_password_reset_email
